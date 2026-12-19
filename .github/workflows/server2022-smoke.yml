@@ -126,6 +126,7 @@ jobs:
             if ($cfExit -ne 1) { throw "Conflicting flags did not exit 1 (got $cfExit)" }
 
             Write-Host 'README_FIXTURES=PASS'
+            exit 0
           } finally {
             Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
           }
@@ -163,3 +164,4 @@ jobs:
           }
 
           Write-Host 'SERVER2022_SMOKE=PASS'
+          exit 0
