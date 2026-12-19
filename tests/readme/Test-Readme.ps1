@@ -110,7 +110,7 @@ try {
         $r = Inspect (Join-Path $fixtures 'qualified\README.txt')
         Is-Status $r README_OK
         Exact-List $r.AuthorizedAdmins @('NEBULA\lantern.lead') 'qualified admin not preserved'
-        Exact-List $r.AuthorizedUsers @(('NEBULA\' + [char]0xE9 + 'toile.reader')) 'qualified user not preserved'
+        Exact-List $r.AuthorizedUsers @('lantern.lead',('NEBULA\' + [char]0xE9 + 'toile.reader')) 'qualified user not preserved'
     }
     Case 'incomplete lists are reported as partial' {
         Is-Status (Inspect (Join-Path $fixtures 'incomplete\README.txt')) README_PARTIAL

@@ -18,7 +18,7 @@ The suite runs the production single-file script with `-ParseReadmeOnly -ReadmeJ
 | --- | --- |
 | `ccs/Desktop/Scenario README.html` | Separate the bold role headings below the combined title. Keep dotted names, strip the self annotation, redact standalone and inline password markers. Protect print, DNS and the FTP service required by a prose sentence. |
 | `lists/Documents/README.txt` | Parse bracketed admin and user lists. Map OpenSSH and exclude DNS, which the scenario explicitly says is unnecessary. |
-| `qualified/README.txt` | Preserve domain-qualified identities and the accented character, with separate role lists. Text and HTML fixtures check out as UTF-8 with CRLF on all platforms. |
+| `qualified/README.txt` | Preserve domain-qualified identities and the accented character, with separate role lists. A local user deliberately shares a leaf name with the domain admin. Text and HTML fixtures check out as UTF-8 with CRLF on all platforms. |
 | `ambiguous/README.txt` | A single identity in both roles makes both account lists unusable. |
 | `incomplete/README.txt` | An admin-only list leaves users unknown. A synthetic live user omitted from that list must never be flagged as unauthorized. |
 | `redaction/README.txt` | An unmapped service containing an inline fake password must keep its synthetic marker out of all output, including diagnostic notes. |
