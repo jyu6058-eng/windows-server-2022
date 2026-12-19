@@ -1,0 +1,165 @@
+name: Windows Server 2022 CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  server2022-verify:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: AST and static hygiene checks
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ps1 = Join-Path $PWD 'Invoke-WindowsServer2022.ps1'
+          $psd1 = Join-Path $PWD 'server2022.example.psd1'
+          $cmd = Join-Path $PWD 'Run-WindowsServer2022.cmd'
+
+          $t = $null; $e = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile($ps1, [ref]$t, [ref]$e)
+          if ($e.Count -gt 0) { throw "PS1 parse errors: $($e.Count) - $($e[0].Message)" }
+
+          $t2 = $null; $e2 = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile($psd1, [ref]$t2, [ref]$e2)
+          if ($e2.Count -gt 0) { throw "PSD1 parse errors: $($e2.Count) - $($e2[0].Message)" }
+
+          $cmdBytes = [IO.File]::ReadAllBytes($cmd)
+          $bareLf = 0
+          for ($i = 0; $i -lt $cmdBytes.Length; $i++) {
+            if ($cmdBytes[$i] -eq 10 -and ($i -eq 0 -or $cmdBytes[$i - 1] -ne 13)) { $bareLf++ }
+          }
+          if ($bareLf -gt 0) { throw "Run-WindowsServer2022.cmd has $bareLf bare LF bytes" }
+
+          $src = [IO.File]::ReadAllText($ps1)
+          if ($src -match 'SOFTWARE\\Policies\\Google\\Chrome|SOFTWARE\\Policies\\Mozilla\\Firefox|SOFTWARE\\Policies\\Microsoft\\Office\\16\.0') {
+            throw 'Client browser/Office policy bloat detected'
+          }
+          Write-Host 'AST_AND_HYGIENE=OK'
+
+      - name: Offline README parser fixture tests
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ps1 = Join-Path $PWD 'Invoke-WindowsServer2022.ps1'
+          $tmp = Join-Path $env:TEMP ("ws2022-ci-" + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+          try {
+            $html1 = Join-Path $tmp 'README.html'
+            @'
+          <html><body>
+          <h2>Authorized Administrators and Users</h2>
+          <pre><b>Authorized Administrators:</b>
+          alice (you)
+          	password: TopSecret999!
+          (the names listed here are logon names - Ian)
+          carol (Hey, that is not your real name?
+          Also, didn't you already get an image? - Ian)
+          <b>Authorized User:</b>
+          stanley.stevenson
+          </pre>
+          <h3>Critical Services</h3>
+          <ul>
+            <li>World Wide Web Publishing</li>
+            <li>Shared Folders</li>
+            <li>OpenSSH</li>
+            <li>SNMP</li>
+            <li>MSSQL$SQLEXPRESS</li>
+          </ul>
+          </body></html>
+          '@ | Set-Content -LiteralPath $html1 -Encoding UTF8
+
+            $raw1 = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ps1 -ParseReadmeOnly -ReadmeJson -ReadmePath $html1) -join "`n"
+            if ($LASTEXITCODE -ne 0) { throw "Fixture 1 exit $LASTEXITCODE" }
+            if ($raw1 -match 'TopSecret999') { throw 'Fixture 1 leaked password' }
+            $j1 = $raw1 | ConvertFrom-Json
+            if ($j1.Status -ne 'README_OK') { throw "Fixture 1 status=$($j1.Status)" }
+            if (($j1.AuthorizedAdmins -join ',') -ne 'alice,carol') { throw "Fixture 1 admins=$($j1.AuthorizedAdmins -join ',')" }
+            if (($j1.AuthorizedUsers -join ',') -ne 'stanley.stevenson') { throw "Fixture 1 users=$($j1.AuthorizedUsers -join ',')" }
+            foreach ($s in 'W3SVC', 'LanmanServer', 'sshd', 'SNMP', 'MSSQL$SQLEXPRESS') {
+              if ($j1.ServiceNames -notcontains $s) { throw "Fixture 1 missing service $s" }
+            }
+            if ($j1.PasswordLinesRedacted -lt 1) { throw 'Fixture 1 did not count redacted password' }
+
+            $txt1 = Join-Path $tmp 'readme-list.txt'
+            @'
+          [admins]
+          admin1 - password: InlinePw777!
+          [users]
+          bob
+          '@ | Set-Content -LiteralPath $txt1 -Encoding UTF8
+            $raw2 = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ps1 -ParseReadmeOnly -ReadmeJson -ReadmePath $txt1) -join "`n"
+            if ($raw2 -match 'InlinePw777') { throw 'Fixture 2 leaked password' }
+            $j2 = $raw2 | ConvertFrom-Json
+            if ($j2.Status -ne 'README_OK' -or ($j2.AuthorizedAdmins -join ',') -ne 'admin1' -or ($j2.AuthorizedUsers -join ',') -ne 'bob') {
+              throw "Fixture 2 failed: $raw2"
+            }
+
+            $urlLocal = Join-Path $tmp 'local.url'
+            $uriPath = ($html1 -replace '\\', '/')
+            "[InternetShortcut]`r`nURL=file:///$uriPath`r`n" | Set-Content -LiteralPath $urlLocal -Encoding ASCII
+            $jLocal = ((& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ps1 -ParseReadmeOnly -ReadmeJson -ReadmePath $urlLocal) -join "`n") | ConvertFrom-Json
+            if ($jLocal.Status -ne 'README_OK') { throw "Local .url failed: $($jLocal.Status)" }
+
+            $urlRemote = Join-Path $tmp 'remote.url'
+            "[InternetShortcut]`r`nURL=https://example.com/readme.html`r`n" | Set-Content -LiteralPath $urlRemote -Encoding ASCII
+            $null = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ps1 -ParseReadmeOnly -ReadmeJson -ReadmePath $urlRemote
+            if ($LASTEXITCODE -ne 1) { throw "Remote .url did not exit 1 (got $LASTEXITCODE)" }
+
+            $dupHtml = Join-Path $tmp 'dup.html'
+            "<b>Authorized Administrators:</b><br>alice<br><b>Authorized Administrators:</b><br>bob<br>" | Set-Content -LiteralPath $dupHtml -Encoding UTF8
+            $jDup = ((& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ps1 -ParseReadmeOnly -ReadmeJson -ReadmePath $dupHtml) -join "`n") | ConvertFrom-Json
+            if ($jDup.Status -ne 'README_AMBIGUOUS' -or @($jDup.AuthorizedAdmins).Count -ne 0 -or @($jDup.AuthorizedUsers).Count -ne 0) {
+              throw "Duplicate section did not fail closed: $($jDup.Status)"
+            }
+
+            $jSkip = ((& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ps1 -ParseReadmeOnly -ReadmeJson -NoReadme) -join "`n") | ConvertFrom-Json
+            if ($jSkip.Status -ne 'README_SKIPPED') { throw "-NoReadme status=$($jSkip.Status)" }
+
+            $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+            $null = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ps1 -ParseReadmeOnly -ReadmePath $html1 -NoReadme 2>&1
+            $cfExit = $LASTEXITCODE
+            $ErrorActionPreference = $oldEap
+            if ($cfExit -ne 1) { throw "Conflicting flags did not exit 1 (got $cfExit)" }
+
+            Write-Host 'README_FIXTURES=PASS'
+          } finally {
+            Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Windows Server 2022 read-only smoke checks
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ps1 = Join-Path $PWD 'Invoke-WindowsServer2022.ps1'
+
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ps1 -VerifyOnly -NoReadme
+          if ($LASTEXITCODE -ne 0) { throw "-VerifyOnly failed with exit $LASTEXITCODE" }
+
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ps1 -DryRun -NoReadme
+          if ($LASTEXITCODE -ne 0) { throw "-DryRun failed with exit $LASTEXITCODE" }
+
+          $rbTmp = Join-Path $env:TEMP ('ws2022-rb-ci-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $rbTmp -Force | Out-Null
+          try {
+            '[]' | Set-Content -LiteralPath (Join-Path $rbTmp 'reg-rollback.json') -Encoding UTF8
+            '[]' | Set-Content -LiteralPath (Join-Path $rbTmp 'pol-rollback.json') -Encoding UTF8
+            '[]' | Set-Content -LiteralPath (Join-Path $rbTmp 'ad-rollback.json') -Encoding UTF8
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ps1 -Rollback $rbTmp -DryRun -NoReadme
+            if ($LASTEXITCODE -ne 0) { throw "-Rollback <dir> -DryRun failed with exit $LASTEXITCODE" }
+          } finally {
+            Remove-Item -LiteralPath $rbTmp -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+          $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+          $rbMissing = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ps1 -Rollback Latest -DryRun -NoReadme 2>&1) -join "`n"
+          $rbMissingExit = $LASTEXITCODE
+          $ErrorActionPreference = $oldEap
+          if ($rbMissingExit -ne 1 -or $rbMissing -notmatch 'No backups found') {
+            throw "-Rollback Latest -DryRun without backups expected exit 1 + 'No backups found' (got exit $rbMissingExit): $rbMissing"
+          }
+
+          Write-Host 'SERVER2022_SMOKE=PASS'

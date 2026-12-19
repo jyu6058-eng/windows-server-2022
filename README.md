@@ -1,4 +1,4 @@
-# Windows Server 2022 — Audit, Hardening & Rollback (`v1.0`)
+# Windows Server 2022 — Audit, Offline README Reader, Hardening & Rollback (`v1.1`)
 
 Dedicated **Windows Server 2022–only** repository (`Member Server`, `Standalone Server`, `Domain Controller`, and `Server Core`).
 
@@ -29,13 +29,17 @@ What happens when run with no flags:
 # Download once
 curl.exe -fsSLo "$env:TEMP\Invoke-WindowsServer2022.ps1" https://raw.githubusercontent.com/jyu6058-eng/windows-server-2022/main/Invoke-WindowsServer2022.ps1
 
-# Read-only Server 2022 role + security scorecard (changes nothing)
+# Parse a local CyberPatriot README only (JSON output, zero system changes)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\Invoke-WindowsServer2022.ps1" -ParseReadmeOnly -ReadmeJson -ReadmePath C:\path\to\README.html
+
+# Read-only Server 2022 role + security + README scorecard (changes nothing)
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\Invoke-WindowsServer2022.ps1" -VerifyOnly
 
-# Dry-Run preview (changes nothing)
+# Dry-Run preview (changes nothing; also works with -Rollback Latest -DryRun without elevation)
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\Invoke-WindowsServer2022.ps1" -DryRun
 
 # Apply safe RealEnv Server 2022 baseline while keeping critical roles accessible in Firewall
+# Add -AllowDomainChanges on a Domain Controller to permit AD/GPO/SYSVOL edits (backed up in ad-rollback.json)
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\Invoke-WindowsServer2022.ps1" -Apply -CriticalServices rdp,dns,ad
 
 # Apply + Persistence/OpenSSH cleanup + optional forest AD Recycle Bin on DCs
@@ -59,6 +63,21 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Invoke-WindowsServer20
 ```
 
 ---
+
+## Offline CyberPatriot README Reader (`v1.1`)
+
+- **Flags:** `-ReadmePath <path>`, `-NoReadme`, `-ParseReadmeOnly`, `-ReadmeJson` (cannot combine `-ReadmePath` and `-NoReadme`).
+- **Auto-discovery & local safety:** Checks Desktop, Public Desktop, `C:\Users\*\Desktop|Documents`, `C:\CyberPatriot`, `C:\aeacus`, `C:\Scoring`, `C:\CCS`, and `%ProgramData%\CyberPatriot`. Reads local `.html`/`.htm`/`.txt`/`.md`/`.markdown`/`.text` files up to **2 MiB** and 1-hop local `.url`/`.lnk` shortcuts (rejects symlinks/reparse points, UNC paths, `http(s)`/`ftp` URLs, and shortcuts with arguments).
+- **Parsing & fail-closed statuses:** Returns `README_OK`, `README_PARTIAL`, `README_AMBIGUOUS`, `README_CONFLICT`, `README_MISSING`, `README_SKIPPED`, or `README_ERROR`. Handles CCS `<pre><b>` layouts, `<p>`/`<br>` pages, pasted `[admins]`/`[users]` lists, 2-column table headers, singular `Authorized User:`, standalone/multi-line parenthetical comments, and skips combined `"Authorized Administrators and Users"` titles. Duplicate or conflicting sections clear parsed account lists and fail closed.
+- **Password redaction & report-only account diffing:** Redacts `password:` lines and inline passwords (never printed or logged) and compares AD/local accounts **report-only** — accounts are never auto-deleted or demoted. Always exempts `magistrate`, `aeacus`, `cyberpatriot`, `ccsclient`, `krbtgt`, built-in RIDs `500–504`, computer accounts (`*$`), and gMSAs, and flags possible renamed accounts sharing a 4+ character token.
+- **Additive critical-service protection:** Maps README-listed roles (RDP, IIS/`World Wide Web Publishing`, FTP, DNS, DHCP, AD DS, SMB/`Shared Folders`, Print Spooler, WinRM, OpenSSH, SNMP, SMTP, SQL / `MSSQL$<instance>`, ADCS, Hyper-V, WebClient) to Server 2022 services and firewall groups; preserves listed services from being disabled.
+
+## v1.1 Review Fixes
+
+- **Explicit DC domain gate:** Domain-wide AD/GPO/`SYSVOL` edits require `-AllowDomainChanges` (or `-Profile Competition`) and record prior state in `ad-rollback.json` for rollback.
+- **Secret redaction in previews:** `Set-Reg` and `Remove-RegValue` mask sensitive names (`password`, `passwd`, `pwd`, `secret`, `token`, `privatekey`) as `<REDACTED>`.
+- **Safe dry-run elevation handling:** `-DryRun` (including `-Rollback Latest -DryRun`) never elevates into a live run, and elevation preserves `-DryRun`, `-BackupRoot`, `-ReadmePath`, and `-NoReadme`.
+- **Incremental manifests & non-zero exit codes:** `reg-rollback.json`, `pol-rollback.json`, and `ad-rollback.json` flush incrementally inside `try/finally`; backup, `secedit`, or rollback failures exit `1`.
 
 ## Windows Server 2022 Roles & Safeguards Covered
 
