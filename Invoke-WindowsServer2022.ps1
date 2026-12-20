@@ -207,27 +207,55 @@ $script:PolBackups   = New-Object System.Collections.Generic.List[object]
 $script:AdRollback   = New-Object System.Collections.Generic.List[object]
 
 # ------------------------------------------------------------------ 0b. Offline CyberPatriot README Reader
-function Resolve-Server2022ServiceMap {
-    param([string]$RawItem)
-    if (-not $RawItem) { return $null }
-    $t = $RawItem.Trim()
-    if (-not $t) { return $null }
-    if ($t -match '(?i)\b(disable[ds]?|remove|stop|uninstall|prohibited|unauthorized|forbidden|not\s+required|do\s+not|unnecessary|no\s+longer)\b') {
-        return $null
+function Test-ReadmeServiceKeepAlive {
+    param([string]$Text)
+    if (-not $Text) { return $false }
+    return ($Text -match "(?i)\b(do\s+not|don't|never|must\s+not|should\s+not|cannot|can't)\s+(disable|stop|remove|uninstall|block|turn\s+off|shut\s+down|break|disrupt|kill|terminate)\b")
+}
+
+function Test-ReadmeServiceNegation {
+    param([string]$Text)
+    if (-not $Text) { return $false }
+    if (Test-ReadmeServiceKeepAlive -Text $Text) { return $false }
+    return ($Text -match "(?i)(\bnot\s+(be\s+)?(required|needed|allowed|permitted|authorized|authorised|enabled|running|used|necessary|critical)\b|\bno\s+longer\s+(required|needed|used|in\s+use)\b|\b(isn't|aren't)\s+(required|needed|allowed|used|necessary)\b|\b(do\s+not|don't)\s+(need|require|enable|allow|use|run|keep|start|install)\b|\b(must|should)\s+not\s+(run|be\s+(enabled|running|allowed|active|installed))\b|\b(to\s+be|be|remain|stay)\s+(disabled|stopped|removed|uninstalled|blocked|turned\s+off|shut\s+down|closed)\b|^\s*(disable|stop|remove|uninstall|block|turn\s+off)\b|\b(disable|stop|remove|uninstall|block|turn\s+off)\s+(the\s+|all\s+|any\s+)?(ftp|ftps|iis|web|rdp|remote\s+desktop|terminal\s+services|smb|file\s+sharing|shared\s+folders|dns|dhcp|print|spooler|winrm|ssh|openssh|snmp|smtp|mail|sql|mssql|hyper-v|webdav|webclient)\b|\b(prohibit(ed)?|unauthori[sz]ed|forbid(den)?|unnecessary|unwanted|rogue|malicious|backdoor|decommission(ed)?)\b)")
+}
+
+function Get-Server2022ServiceMatches {
+    param([string]$Text, [bool]$ProseMode = $false)
+    if (-not $Text) { return @() }
+    $t = $Text.Trim()
+    if (-not $t) { return @() }
+    if ($ProseMode) {
+        $t = [regex]::Replace($t, '(?i)https?://\S+', ' ')
     }
-    if ($t -match '(?i)\b(mssql\$[a-z0-9_]+)\b') {
-        $inst = $Matches[1].ToUpper()
-        return [pscustomobject]@{ Label = "SQL Server ($inst)"; Services = @($inst); FirewallKeys = @() }
+    $found = New-Object System.Collections.Generic.List[object]
+    $seen  = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($sqlM in [regex]::Matches($t, '(?i)\b(mssql\$[a-z0-9_]+)\b')) {
+        $inst = $sqlM.Groups[1].Value.ToUpper()
+        $lbl  = "SQL Server ($inst)"
+        if ($seen.Add($lbl)) {
+            [void]$found.Add([pscustomobject]@{ Label = $lbl; Services = @($inst); FirewallKeys = @() })
+        }
     }
     $norm = ($t -replace '[^A-Za-z0-9.\-_+ /]', ' ') -replace '\s+', ' '
     $norm = " $($norm.Trim().ToLower()) "
+    $iisRx = if ($ProseMode) {
+        ' (iis|web server|web service|internet information services|world wide web|world wide web publishing|world wide web publishing service|w3svc|http server|https server|website|web portal|web application) '
+    } else {
+        ' (iis|web server|internet information services|world wide web|world wide web publishing|world wide web publishing service|w3svc|http server|https server|http|https) '
+    }
+    $adRx = if ($ProseMode) {
+        ' (active directory|ad ds|adds|domain controller|ntds) '
+    } else {
+        ' (active directory|ad ds|adds|domain controller|ldap|kerberos|ntds) '
+    }
     $rules = @(
         @{ Rx = ' (rdp|remote desktop|remote desktop services|terminal services|termservice) '; Label = 'Remote Desktop (RDP)'; Services = @('TermService'); FirewallKeys = @('rdp') },
-        @{ Rx = ' (iis|web server|internet information services|world wide web|world wide web publishing|world wide web publishing service|w3svc|http server|https server|http|https) '; Label = 'IIS Web Server'; Services = @('W3SVC'); FirewallKeys = @('iis') },
+        @{ Rx = $iisRx; Label = 'IIS Web Server'; Services = @('W3SVC'); FirewallKeys = @('iis') },
         @{ Rx = ' (ftp|ftps|ftp server|ftpsvc) '; Label = 'FTP Server'; Services = @('FTPSVC'); FirewallKeys = @('ftp') },
         @{ Rx = ' (dns|dns server|domain name system) '; Label = 'DNS Server'; Services = @('DNS'); FirewallKeys = @('dns') },
         @{ Rx = ' (dhcp|dhcp server|dhcpserver) '; Label = 'DHCP Server'; Services = @('DHCPServer'); FirewallKeys = @('dhcp') },
-        @{ Rx = ' (active directory|ad ds|adds|domain controller|ldap|kerberos|ntds) '; Label = 'Active Directory Domain Services'; Services = @('NTDS', 'Netlogon', 'Kdc', 'ADWS', 'DFSR'); FirewallKeys = @('ad') },
+        @{ Rx = $adRx; Label = 'Active Directory Domain Services'; Services = @('NTDS', 'Netlogon', 'Kdc', 'ADWS', 'DFSR'); FirewallKeys = @('ad') },
         @{ Rx = ' (smb|file server|file sharing|shared folders|file and printer sharing|lanmanserver|cifs|samba) '; Label = 'SMB / File Server'; Services = @('LanmanServer'); FirewallKeys = @('smb') },
         @{ Rx = ' (print|printing|print server|print spooler|spooler) '; Label = 'Print Spooler'; Services = @('Spooler'); FirewallKeys = @('print') },
         @{ Rx = ' (winrm|windows remote management|powershell remoting) '; Label = 'WinRM'; Services = @('WinRM'); FirewallKeys = @('winrm') },
@@ -240,22 +268,32 @@ function Resolve-Server2022ServiceMap {
         @{ Rx = ' (webdav|webclient) '; Label = 'WebClient (WebDAV)'; Services = @('WebClient'); FirewallKeys = @('webdav') }
     )
     foreach ($r in $rules) {
-        if ($norm -match $r.Rx) {
-            return [pscustomobject]@{
+        if ($norm -match $r.Rx -and $seen.Add($r.Label)) {
+            [void]$found.Add([pscustomobject]@{
                 Label        = $r.Label
                 Services     = @($r.Services)
                 FirewallKeys = @($r.FirewallKeys)
-            }
+            })
         }
     }
-    $single = ($t -replace '\s*\([^)]*\)\s*$', '').Trim()
-    if ($single -match '^[A-Za-z][A-Za-z0-9_-]{1,48}$' -and (Get-Service -Name $single -ErrorAction SilentlyContinue)) {
-        return [pscustomobject]@{
-            Label        = $single
-            Services     = @($single)
-            FirewallKeys = @($single.ToLower())
+    if (-not $ProseMode -and $found.Count -eq 0) {
+        $single = ($t -replace '\s*\([^)]*\)\s*$', '').Trim()
+        if ($single -match '^[A-Za-z][A-Za-z0-9_-]{1,48}$' -and (Get-Service -Name $single -ErrorAction SilentlyContinue)) {
+            [void]$found.Add([pscustomobject]@{
+                Label        = $single
+                Services     = @($single)
+                FirewallKeys = @($single.ToLower())
+            })
         }
     }
+    return $found.ToArray()
+}
+
+function Resolve-Server2022ServiceMap {
+    param([string]$RawItem)
+    if (-not $RawItem -or (Test-ReadmeServiceNegation -Text $RawItem)) { return $null }
+    $matches = @(Get-Server2022ServiceMatches -Text $RawItem -ProseMode $false)
+    if ($matches.Count -gt 0) { return $matches[0] }
     return $null
 }
 
@@ -343,6 +381,8 @@ function Find-CyberPatriotReadme {
 
     $dirs = New-Object System.Collections.Generic.List[string]
     foreach ($d in @(
+        $(if ($env:USERPROFILE) { Join-Path $env:USERPROFILE 'Desktop' }),
+        $(if ($env:USERPROFILE) { Join-Path $env:USERPROFILE 'Documents' }),
         [Environment]::GetFolderPath('Desktop'),
         $(if ($env:PUBLIC) { Join-Path $env:PUBLIC 'Desktop' }),
         'C:\CyberPatriot', 'C:\aeacus', 'C:\Scoring', 'C:\CCS',
@@ -406,10 +446,41 @@ function Convert-ReadmeBytesToText {
     } elseif ($Bytes.Length -ge 3 -and $Bytes[0] -eq 0xEF -and $Bytes[1] -eq 0xBB -and $Bytes[2] -eq 0xBF) {
         $s = [Text.Encoding]::UTF8.GetString($Bytes, 3, $Bytes.Length - 3)
     } else {
-        $s = [Text.Encoding]::UTF8.GetString($Bytes)
+        $strictUtf8 = New-Object System.Text.UTF8Encoding($false, $true)
+        $s = try { $strictUtf8.GetString($Bytes) } catch { [Text.Encoding]::GetEncoding(1252).GetString($Bytes) }
     }
     if ($s.IndexOf([char]0) -ge 0) { return $null }
     return $s
+}
+
+function Test-ValidReadmeAccountToken {
+    param([string]$Token, [string[]]$ReservedWords)
+    if (-not $Token) { return $false }
+    if ($Token -match '\s' -or $Token -match '["/\[\]:;|=,+*?<>]') { return $false }
+    $bsCount = ([regex]::Matches($Token, '\\')).Count
+    $atCount = ([regex]::Matches($Token, '@')).Count
+    if (($bsCount -gt 0 -and $atCount -gt 0) -or $bsCount -gt 1 -or $atCount -gt 1) { return $false }
+    if ($bsCount -eq 1) {
+        $parts = $Token.Split('\')
+        $qual  = $parts[0]
+        $acct  = $parts[1]
+        if ($qual -notmatch '^(\.|[\p{L}\p{Nd}][\p{L}\p{M}\p{Nd}._\-]{0,62})$') { return $false }
+        if ($acct -notmatch '^[\p{L}\p{Nd}][\p{L}\p{M}\p{Nd}._\-]{0,63}$') { return $false }
+        if ($ReservedWords -contains $acct.ToLower()) { return $false }
+        return $true
+    }
+    if ($atCount -eq 1) {
+        $parts = $Token.Split('@')
+        $acct  = $parts[0]
+        $dom   = $parts[1]
+        if ($acct -notmatch '^[\p{L}\p{Nd}][\p{L}\p{M}\p{Nd}._\-]{0,63}$') { return $false }
+        if ($dom -notmatch '^[\p{L}\p{Nd}][\p{L}\p{M}\p{Nd}.\-]{0,252}\.[\p{L}]{2,63}$') { return $false }
+        if ($ReservedWords -contains $acct.ToLower()) { return $false }
+        return $true
+    }
+    if ($Token -notmatch '^[\p{L}\p{Nd}][\p{L}\p{M}\p{Nd}._\-]{0,63}$') { return $false }
+    if ($ReservedWords -contains $Token.ToLower()) { return $false }
+    return $true
 }
 
 function Read-CyberPatriotReadme {
@@ -421,8 +492,11 @@ function Read-CyberPatriotReadme {
         Candidates            = @($found.Candidates)
         AuthorizedAdmins      = @()
         AuthorizedUsers       = @()
+        AdminsKnown           = $false
+        UsersKnown            = $false
         CriticalServices      = @()
         ServiceNames          = @()
+        ConflictedServices    = @()
         FirewallKeywords      = @()
         PasswordLinesRedacted = 0
         Notes                 = @($found.Notes)
@@ -450,6 +524,7 @@ function Read-CyberPatriotReadme {
         $text = [regex]::Replace($text, '(?s)<!--.*?-->', '')
         $text = [regex]::Replace($text, '(?is)<(script|style|head|noscript|svg|template)\b[^>]*>.*?</\1\s*>', '')
         $text = [regex]::Replace($text, '(?is)<h[1-6]\b[^>]*>', "`n##HDR## ")
+        $text = [regex]::Replace($text, '(?is)</(pre|ul|ol|table)\s*>', "`n##ENDLIST##`n")
         $text = [regex]::Replace($text, '(?is)</h[1-6]\s*>|<br\s*/?>|</?(p|div|li|ul|ol|pre|tr|table|hr|section|article|dt|dd)\b[^>]*>', "`n")
         $text = [regex]::Replace($text, '(?is)</(td|th)\s*>', ' | ')
         $text = [regex]::Replace($text, '<[^>]+>', '')
@@ -464,23 +539,74 @@ function Read-CyberPatriotReadme {
         $text = $text -replace '(?i)&amp;', '&'
     }
 
-    $admins       = New-Object System.Collections.Generic.List[string]
-    $users        = New-Object System.Collections.Generic.List[string]
-    $critLabels   = New-Object System.Collections.Generic.List[string]
-    $svcNames     = New-Object System.Collections.Generic.List[string]
-    $fwKeys       = New-Object System.Collections.Generic.List[string]
-    $notes        = New-Object System.Collections.Generic.List[string]
+    $admins            = New-Object System.Collections.Generic.List[string]
+    $users             = New-Object System.Collections.Generic.List[string]
+    $critLabels        = New-Object System.Collections.Generic.List[string]
+    $svcNames          = New-Object System.Collections.Generic.List[string]
+    $negatedSvcNames   = New-Object System.Collections.Generic.List[string]
+    $fwKeys            = New-Object System.Collections.Generic.List[string]
+    $notes             = New-Object System.Collections.Generic.List[string]
     foreach ($n0 in $found.Notes) { [void]$notes.Add($n0) }
 
-    $seenSec      = @{ admins = 0; users = 0; services = 0 }
-    $emptySec     = @{ admins = $false; users = $false; services = $false }
-    $reserved     = @('password', 'passwords', 'pwd', 'pass', 'passwd', 'username', 'login', 'here', 'and', 'other', 'none', 'readme', 'important', 'instructions', 'services', 'requirements', 'questions', 'unauthorized', 'forensics', 'continued', 'critical', 'authorized', 'security', 'copyright', 'administrators', 'administrator', 'admins', 'admin', 'users', 'user', 'accounts', 'account', 'standard', 'regular')
-    $section      = ''
-    $pwNext       = $false
-    $inParenNote  = $false
-    $pwRedacted   = 0
-    $ambiguous    = $false
-    $partial      = $false
+    $seenSec           = @{ admins = 0; users = 0; services = 0 }
+    $emptySec          = @{ admins = $false; users = $false; services = $false }
+    $sectionIncomplete = @{ admins = $false; users = $false }
+    $reserved          = @('password', 'passwords', 'pwd', 'pass', 'passwd', 'username', 'login', 'here', 'and', 'other', 'none', 'readme', 'important', 'instructions', 'services', 'requirements', 'questions', 'unauthorized', 'forensics', 'continued', 'critical', 'authorized', 'security', 'copyright', 'administrators', 'administrator', 'admins', 'admin', 'users', 'user', 'accounts', 'account', 'standard', 'regular')
+    $section           = ''
+    $pwNext            = $false
+    $inParenNote       = $false
+    $pwRedacted        = 0
+    $ambiguous         = $false
+    $partial           = $false
+
+    $credLeadRx   = '^(?i)(pass(word|phrase|wd)?|pwd|credentials?|current\s+password|default\s+password|secret|(?:api|access|private|auth)[\s_-]?key|(?:auth|bearer|api|access)[\s_-]?token|token)\s*[:=\|]'
+    $credInlineRx = '(?i)[\s,\-\(\[]*(\b(pass(word|phrase|wd)?|pwd|credentials?|current\s+password|default\s+password|secret|(?:api|access|private|auth)[\s_-]?key|(?:auth|bearer|api|access)[\s_-]?token|token)\s*[:=\|]|--?(pass(word|phrase|wd)?|pwd|secret|token|api-?key)\b)'
+    $proseCueRx   = '(?i)(\b(must|should|shall|needs?\s+to|has\s+to|have\s+to|required\s+to|be\s+sure\s+to|make\s+sure|ensure)\b.*\b(keep|remain|stay|leave|maintain|preserve|allow|enable|run|running|active|online|available|accessible|operational|working|up|open|function|serv|host)\w*\b|\b(keep|leave|maintain|ensure)\b.*\b(running|enabled|active|online|available|accessible|operational|open|up)\b|\b(is|are|remains?|stays?)\b.*\b(critical|required|essential|needed|necessary|mandatory|vital)\b|\b(relies\s+on|rely\s+on|depends?\s+on|requires?)\b|\b(this|the)\s+(server|machine|system|host|dc|observatory|company|organization|department|team)\s+(acts\s+as|functions\s+as|serves\s+as|operates\s+as|hosts|provides)\b)'
+
+    $StripInlineCreds = {
+        param([string]$InputLine)
+        if (-not $InputLine) { return [pscustomobject]@{ Text = ''; HadCred = $false; Trailing = $false } }
+        $m = [regex]::Match($InputLine, $credInlineRx)
+        if (-not $m.Success) { return [pscustomobject]@{ Text = $InputLine.Trim(); HadCred = $false; Trailing = $false } }
+        $prefix = $InputLine.Substring(0, $m.Index).Trim()
+        $trail  = ($InputLine -match '[:=]\s*$')
+        return [pscustomobject]@{ Text = $prefix; HadCred = $true; Trailing = $trail }
+    }
+
+    $AddMappedService = {
+        param($Mapped)
+        if (-not $Mapped) { return }
+        if ($critLabels -notcontains $Mapped.Label) { [void]$critLabels.Add($Mapped.Label) }
+        foreach ($sn in $Mapped.Services) { if ($svcNames -notcontains $sn) { [void]$svcNames.Add($sn) } }
+        foreach ($fk in $Mapped.FirewallKeys) { if ($fwKeys -notcontains $fk) { [void]$fwKeys.Add($fk) } }
+    }
+
+    $ScanProseForServices = {
+        param([string]$ProseLine)
+        if (-not $ProseLine) { return }
+        $sc = & $StripInlineCreds $ProseLine
+        if ($sc.HadCred) {
+            $script:prosePwHit++
+            $pwRedacted++
+            if ($sc.Trailing) { $pwNext = $true }
+        }
+        $clean = $sc.Text
+        if (-not $clean -or $clean -match '(?i)\bpassword\b') { return }
+        foreach ($clRaw in [regex]::Split($clean, '(?<=[.!?])\s+|;|(?i),\s*(?=(but|however|whereas|while|although|except)\b)|\b(but|however|whereas)\s+')) {
+            $cl = $clRaw.Trim()
+            if (-not $cl -or $cl -match '^(?i)(but|however|whereas|while|although|except)$') { continue }
+            if (Test-ReadmeServiceNegation -Text $cl) {
+                foreach ($nm in @(Get-Server2022ServiceMatches -Text $cl -ProseMode $true)) {
+                    foreach ($nsn in $nm.Services) { if ($negatedSvcNames -notcontains $nsn) { [void]$negatedSvcNames.Add($nsn) } }
+                }
+            } elseif ((Test-ReadmeServiceKeepAlive -Text $cl) -or ($cl -match $proseCueRx)) {
+                foreach ($pm in @(Get-Server2022ServiceMatches -Text $cl -ProseMode $true)) {
+                    & $AddMappedService $pm
+                }
+            }
+        }
+    }
+    $script:prosePwHit = 0
 
     $GetHeadingKind = {
         param([string]$RawKey)
@@ -499,6 +625,13 @@ function Read-CyberPatriotReadme {
         $line = ($rawLine -replace '[\u00A0\u2022\u00B7]', ' ') -replace '\*\*|`', ''
         $line = $line.Trim()
         if (-not $line) { continue }
+        if ($line -eq '##ENDLIST##') {
+            $hasItems = ($section -eq 'admins' -and ($admins.Count -gt 0 -or $emptySec.admins)) -or
+                        ($section -eq 'users' -and ($users.Count -gt 0 -or $emptySec.users)) -or
+                        ($section -eq 'services' -and ($svcNames.Count -gt 0 -or $negatedSvcNames.Count -gt 0 -or $emptySec.services))
+            if ($hasItems) { $section = ''; $inParenNote = $false }
+            continue
+        }
         $isHdr = $false
         if ($line -match '^##HDR##\s*(.*)$') { $isHdr = $true; $line = $Matches[1].Trim() }
         elseif ($line -match '^#{1,6}\s+(.*)$') { $isHdr = $true; $line = $Matches[1].Trim() }
@@ -533,21 +666,26 @@ function Read-CyberPatriotReadme {
             $section = ''; $pwNext = $false; $inParenNote = $false; continue
         }
 
-        if (-not $section) { continue }
         if ($inParenNote) {
             if ($line -match '\)') { $inParenNote = $false }
             continue
         }
-        if ($pwNext) { $pwRedacted++; $pwNext = $false; continue }
+        if ($pwNext) { $pwNext = $false; continue }
 
         $low = $line.ToLower()
-        if ($low -match '^(pass(word|phrase|wd)?|pwd|credentials?|current\s+password|default\s+password)\s*[:=\|]') {
+        if ($low -match $credLeadRx) {
             $pwRedacted++
             if ($low -match '[:=]\s*$') { $pwNext = $true }
             continue
         }
+        if (-not $section) {
+            & $ScanProseForServices $line
+            continue
+        }
         if ($low -match '^(note[s]?|important|warning|scenario|instructions?|forensics?|resources?|policies|security policy|prohibited|unauthorized|documentation|additional|software|background|scoring|copyright|disclaimer|reminder|operating system|password policy|user management|please|do not|you (are|may|must)|the (following|only|company|system)|this (is|image|system))([\s:.-]|$)') {
-            $section = ''; continue
+            $section = ''
+            & $ScanProseForServices $line
+            continue
         }
         if ($low -match '^(none|none required|no services|no critical services|n/a|\(none\))\.?$') {
             $emptySec[$section] = $true; continue
@@ -557,9 +695,11 @@ function Read-CyberPatriotReadme {
             if ($low -match '^(user\s*name|login|account|name)\s*(\||$)') { continue }
             $val = ($line -split '\|', 2)[0].Trim()
             $val = $val -replace '(?i)\(\s*you\s*\)', ''
-            if ($val -match '(?i)[\s,\-\(\[]*(pass(word|phrase|wd)?|pwd)\s*[:=]') {
+            $cRes = & $StripInlineCreds $val
+            if ($cRes.HadCred) {
                 $pwRedacted++
-                $val = [regex]::Replace($val, '(?i)[\s,\-\(\[]*(pass(word|phrase|wd)?|pwd)\s*[:=].*$', '')
+                if ($cRes.Trailing) { $pwNext = $true }
+                $val = $cRes.Text
             }
             $val = $val.Trim()
             if (-not $val) { continue }
@@ -581,11 +721,23 @@ function Read-CyberPatriotReadme {
             foreach ($tokRaw in ($val -split '[,;]')) {
                 $tok = $tokRaw.Trim()
                 if (-not $tok) { continue }
-                if ($tok -match '^[A-Za-z0-9][A-Za-z0-9._\-]{0,63}$' -and ($reserved -notcontains $tok.ToLower())) {
+                if ($tok -match '(?i)\bpassword\b') {
+                    $pwRedacted++
+                    $partial = $true
+                    [void]$notes.Add("Redacted credential-bearing entry in '$section' section.")
+                    continue
+                }
+                if ($tok -match '^(\.{2,}|(?i:tbd|todo|unknown|incomplete|etc\.?|pending))$') {
+                    $sectionIncomplete[$section] = $true
+                    $partial = $true
+                    [void]$notes.Add("Incomplete '$section' list marker detected; treating allowlist as unknown.")
+                    continue
+                }
+                if (Test-ValidReadmeAccountToken -Token $tok -ReservedWords $reserved) {
                     if ($section -eq 'admins') {
-                        if ($admins -notcontains $tok) { [void]$admins.Add($tok) }
+                        if (-not @($admins | Where-Object { $_ -ieq $tok }).Count) { [void]$admins.Add($tok) }
                     } else {
-                        if ($users -notcontains $tok) { [void]$users.Add($tok) }
+                        if (-not @($users | Where-Object { $_ -ieq $tok }).Count) { [void]$users.Add($tok) }
                     }
                 } else {
                     $ambiguous = $true
@@ -596,19 +748,49 @@ function Read-CyberPatriotReadme {
             }
         } elseif ($section -eq 'services') {
             if ($low -match '^(service|name|role|port)\s*(\||$)') { continue }
-            $svcLine = ($line -split '\|', 2)[0].Trim().TrimEnd('.')
+            $svcRaw   = ($line -split '\|', 2)[0].Trim()
+            $lineCred = & $StripInlineCreds $svcRaw
+            $hadPwWord = ($svcRaw -match '(?i)\bpassword\b')
+            if ($lineCred.HadCred -or $hadPwWord) {
+                $pwRedacted++
+                if ($lineCred.Trailing) { $pwNext = $true }
+            }
+            $svcLine = $lineCred.Text.Trim().TrimEnd('.')
+            if (-not $svcLine -or ($hadPwWord -and -not $lineCred.HadCred)) {
+                $partial = $true
+                [void]$notes.Add('Redacted credential-bearing entry in critical services section.')
+                continue
+            }
             $svcLine = [regex]::Replace($svcLine, ',\s*and\s+|\s+and\s+', ',', [Text.RegularExpressions.RegexOptions]::IgnoreCase)
             foreach ($spRaw in ($svcLine -split '[,;]')) {
                 $sp = $spRaw.Trim()
                 if (-not $sp) { continue }
-                $mapped = Resolve-Server2022ServiceMap -RawItem $sp
-                if ($mapped) {
-                    if ($critLabels -notcontains $mapped.Label) { [void]$critLabels.Add($mapped.Label) }
-                    foreach ($sn in $mapped.Services) { if ($svcNames -notcontains $sn) { [void]$svcNames.Add($sn) } }
-                    foreach ($fk in $mapped.FirewallKeys) { if ($fwKeys -notcontains $fk) { [void]$fwKeys.Add($fk) } }
+                if (Test-ReadmeServiceNegation -Text $sp) {
+                    $negMatches = @(Get-Server2022ServiceMatches -Text $sp -ProseMode $false)
+                    if ($negMatches.Count -gt 0) {
+                        foreach ($nm in $negMatches) {
+                            foreach ($nsn in $nm.Services) { if ($negatedSvcNames -notcontains $nsn) { [void]$negatedSvcNames.Add($nsn) } }
+                        }
+                        [void]$notes.Add("Excluded non-required/negated service: $((($negMatches | ForEach-Object { $_.Services }) | Select-Object -Unique) -join ', ')")
+                        continue
+                    }
+                }
+                $mappedList = @(Get-Server2022ServiceMatches -Text $sp -ProseMode $false)
+                if ($mappedList.Count -gt 0) {
+                    foreach ($mp in $mappedList) { & $AddMappedService $mp }
+                } elseif (($sp -split '\s+').Count -ge 5 -or $sp -match '[.!?]$') {
+                    & $ScanProseForServices $sp
+                    if ($lineCred.HadCred) {
+                        $partial = $true
+                        [void]$notes.Add('Redacted credential-bearing entry in critical services section.')
+                    }
                 } else {
                     $partial = $true
-                    [void]$notes.Add("Unmapped critical service entry: $sp")
+                    if ($lineCred.HadCred) {
+                        [void]$notes.Add('Redacted credential-bearing entry in critical services section.')
+                    } else {
+                        [void]$notes.Add('Unmapped critical service entry encountered (verify README manually).')
+                    }
                 }
             }
         }
@@ -622,16 +804,57 @@ function Read-CyberPatriotReadme {
         }
     }
 
-    if ($ambiguous) {
+    $svcConflicts = @($svcNames | Where-Object { $s0 = $_; @($negatedSvcNames | Where-Object { $_ -ieq $s0 }).Count -gt 0 })
+    if ($svcConflicts.Count -gt 0) {
+        $conflictSet = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        foreach ($sc in $svcConflicts) { [void]$conflictSet.Add($sc) }
+        $keepSvc  = New-Object System.Collections.Generic.List[string]
+        $keepLbl  = New-Object System.Collections.Generic.List[string]
+        $keepFw   = New-Object System.Collections.Generic.List[string]
+        foreach ($lbl in @($critLabels)) {
+            $probe = @(Get-Server2022ServiceMatches -Text $lbl -ProseMode $false)
+            $dropLbl = ($probe.Count -gt 0 -and @($probe[0].Services | Where-Object { $conflictSet.Contains($_) }).Count -gt 0)
+            if (-not $dropLbl) {
+                [void]$keepLbl.Add($lbl)
+                if ($probe.Count -gt 0) {
+                    foreach ($ks in $probe[0].Services) { if ($keepSvc -notcontains $ks) { [void]$keepSvc.Add($ks) } }
+                    foreach ($kf in $probe[0].FirewallKeys) { if ($keepFw -notcontains $kf) { [void]$keepFw.Add($kf) } }
+                }
+            }
+        }
+        $svcNames   = $keepSvc
+        $critLabels = $keepLbl
+        $fwKeys     = $keepFw
+        $baseOut.Status = 'README_CONFLICT'
+        $baseOut.AuthorizedAdmins   = @()
+        $baseOut.AuthorizedUsers    = @()
+        $baseOut.AdminsKnown        = $false
+        $baseOut.UsersKnown         = $false
+        $baseOut.ConflictedServices = @($svcConflicts | Select-Object -Unique)
+        [void]$notes.Add("Conflicting README directives for service(s): $($baseOut.ConflictedServices -join ', ') (both required and negated).")
+    } elseif ($ambiguous) {
         $baseOut.Status = 'README_AMBIGUOUS'
         $baseOut.AuthorizedAdmins = @()
         $baseOut.AuthorizedUsers  = @()
+        $baseOut.AdminsKnown      = $false
+        $baseOut.UsersKnown       = $false
     } else {
-        $hasAnySection = ($seenSec.admins -gt 0 -or $seenSec.users -gt 0 -or $seenSec.services -gt 0)
-        $missingAccounts = (-not $emptySec.admins -and $admins.Count -eq 0)
-        $baseOut.Status = if (-not $hasAnySection -or $partial -or $missingAccounts) { 'README_PARTIAL' } else { 'README_OK' }
+        $adminsKnown = ($seenSec.admins -eq 1) -and (-not $sectionIncomplete.admins) -and ($admins.Count -gt 0 -or $emptySec.admins)
+        $usersKnown  = ($seenSec.users -eq 1)  -and (-not $sectionIncomplete.users)  -and ($users.Count -gt 0  -or $emptySec.users)
+        if (-not $adminsKnown) {
+            $partial = $true
+            [void]$notes.Add('Authorized Administrators section is absent or incomplete; administrator allowlist treated as unknown.')
+        }
+        if (-not $usersKnown) {
+            $partial = $true
+            [void]$notes.Add('Authorized Users section is absent or incomplete; standard user allowlist treated as unknown.')
+        }
+        $hasAnySection = ($seenSec.admins -gt 0 -or $seenSec.users -gt 0 -or $seenSec.services -gt 0 -or $svcNames.Count -gt 0)
+        $baseOut.Status = if (-not $hasAnySection -or $partial) { 'README_PARTIAL' } else { 'README_OK' }
         $baseOut.AuthorizedAdmins = @($admins)
         $baseOut.AuthorizedUsers  = @($users)
+        $baseOut.AdminsKnown      = [bool]$adminsKnown
+        $baseOut.UsersKnown       = [bool]$usersKnown
     }
     $baseOut.CriticalServices      = @($critLabels)
     $baseOut.ServiceNames          = @($svcNames)
@@ -664,69 +887,176 @@ function Compare-Server2022ReadmeState {
         }
     }
 
-    $allAuth = @($ReadmeObj.AuthorizedAdmins) + @($ReadmeObj.AuthorizedUsers)
-    if ($st -in 'README_OK', 'README_PARTIAL' -and $allAuth.Count -gt 0) {
-        $authSet  = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-        $adminSet = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-        foreach ($x in @($ReadmeObj.AuthorizedAdmins)) { [void]$authSet.Add($x); [void]$adminSet.Add($x) }
-        foreach ($x in @($ReadmeObj.AuthorizedUsers))  { [void]$authSet.Add($x) }
-        $readmeExemptRx = '^(?i)(magistrate|aeacus|cyberpatriot|ccsclient|krbtgt)$'
-        $GetRenameHints = {
-            param([string[]]$UnauthList, [string[]]$MissingList)
-            $hints = New-Object System.Collections.Generic.List[string]
-            foreach ($u in @($UnauthList)) {
-                $uParts = @($u.ToLower() -split '[._\- ]' | Where-Object { $_.Length -ge 4 })
-                if (-not $uParts.Count) { continue }
-                foreach ($m in @($MissingList)) {
-                    $mParts = @($m.ToLower() -split '[._\- ]' | Where-Object { $_.Length -ge 4 })
-                    if (@($uParts | Where-Object { $mParts -contains $_ }).Count -gt 0) {
-                        [void]$hints.Add("$m <-> $u")
-                    }
+    $adminsKnown = if ($ReadmeObj.PSObject.Properties['AdminsKnown']) { [bool]$ReadmeObj.AdminsKnown } else { $st -eq 'README_OK' }
+    $usersKnown  = if ($ReadmeObj.PSObject.Properties['UsersKnown'])  { [bool]$ReadmeObj.UsersKnown }  else { $st -eq 'README_OK' }
+    if (-not $adminsKnown -and -not $usersKnown) {
+        & $CheckFn 'README unauthorized users check' $false 'Skipped (Authorized Admins and Users lists absent or incomplete - unknown allowlist)' $true
+        return
+    }
+
+    $splitPrincipal = {
+        param([string]$Id)
+        if ($Id -match '^([^\\@]+)\\([^\\@]+)$') {
+            return [pscustomobject]@{ Raw = $Id; Qualifier = $Matches[1]; Account = $Matches[2]; Kind = 'DomainSlash' }
+        }
+        if ($Id -match '^([^\\@]+)@([^\\@]+)$') {
+            return [pscustomobject]@{ Raw = $Id; Qualifier = $Matches[2]; Account = $Matches[1]; Kind = 'Upn' }
+        }
+        return [pscustomobject]@{ Raw = $Id; Qualifier = ''; Account = $Id; Kind = 'Unqualified' }
+    }
+
+    $dcMode   = [bool](Get-Variable -Name isDC -ValueOnly -ErrorAction SilentlyContinue)
+    $compName = [string]$env:COMPUTERNAME
+    $allAdmins = @($ReadmeObj.AuthorizedAdmins)
+    $allUsers  = @($ReadmeObj.AuthorizedUsers)
+    $allAuth   = @($allAdmins) + @($allUsers)
+    $readmeExemptRx = '^(?i)(magistrate|aeacus|cyberpatriot|ccsclient|krbtgt)$'
+    $GetRenameHints = {
+        param([string[]]$UnauthList, [string[]]$MissingList)
+        $hints = New-Object System.Collections.Generic.List[string]
+        foreach ($u in @($UnauthList)) {
+            $uParts = @($u.ToLower() -split '[._\- ]' | Where-Object { $_.Length -ge 4 })
+            if (-not $uParts.Count) { continue }
+            foreach ($m in @($MissingList)) {
+                $mParts = @($m.ToLower() -split '[._\- ]' | Where-Object { $_.Length -ge 4 })
+                if (@($uParts | Where-Object { $mParts -contains $_ }).Count -gt 0) {
+                    [void]$hints.Add("$m <-> $u")
                 }
             }
-            return @($hints | Select-Object -Unique)
         }
-        try {
-            if ($isDC) {
-                Import-Module ActiveDirectory -ErrorAction Stop
-                $domSid = (Get-ADDomain -ErrorAction Stop).DomainSID.Value
-                $daMembers = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-                foreach ($gid in @("$domSid-512", "$domSid-519", "$domSid-518", 'S-1-5-32-544')) {
-                    try { foreach ($m in (Get-ADGroupMember -Identity $gid -Recursive -ErrorAction SilentlyContinue)) { if ($m.objectClass -eq 'user') { [void]$daMembers.Add($m.SamAccountName) } } } catch {}
-                }
-                $liveAccts = @(Get-ADUser -Filter * -Properties Enabled, SID, ObjectClass | Where-Object { $_.SID.Value -notmatch '-(500|501|502|503|504)$' -and $_.SamAccountName -notlike '*$' -and $_.ObjectClass -notmatch 'ManagedServiceAccount' -and $_.SamAccountName -notmatch $readmeExemptRx })
-                $unauth    = @($liveAccts | Where-Object { $_.Enabled -and -not $authSet.Contains($_.SamAccountName) } | ForEach-Object { $_.SamAccountName })
-                $badAdmins = @($daMembers | Where-Object { $_ -ne 'Administrator' -and $_ -notmatch $readmeExemptRx -and -not $adminSet.Contains($_) })
-                $missing   = @($allAuth | Where-Object { $n = $_; -not @($liveAccts | Where-Object { $_.SamAccountName -ieq $n -and $_.Enabled }).Count })
-                $renames   = @(& $GetRenameHints $unauth $missing)
-                $renNote   = if ($renames.Count) { " [Possible rename - verify manually: $($renames -join '; ')]" } else { '' }
+        return @($hints | Select-Object -Unique)
+    }
+
+    $unauth  = @()
+    $missing = @()
+    try {
+        if ($dcMode) {
+            Import-Module ActiveDirectory -ErrorAction Stop
+            $adDom   = Get-ADDomain -ErrorAction Stop
+            $domSid  = $adDom.DomainSID.Value
+            $domNb   = [string]$adDom.NetBIOSName
+            $domDns  = [string]$adDom.DNSRoot
+            $isDomPrincipal = {
+                param($p)
+                return ($p.Kind -eq 'Unqualified') -or
+                       ($p.Kind -eq 'DomainSlash' -and ($p.Qualifier -ieq $domNb -or $p.Qualifier -ieq $domDns)) -or
+                       ($p.Kind -eq 'Upn' -and $p.Qualifier -ieq $domDns)
+            }
+            $domAuthSet  = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+            $domAdminSet = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+            $foreignAuth = New-Object System.Collections.Generic.List[string]
+            foreach ($entry in $allAdmins) {
+                $p = & $splitPrincipal ([string]$entry)
+                if (& $isDomPrincipal $p) { [void]$domAuthSet.Add($p.Account); [void]$domAdminSet.Add($p.Account) } else { [void]$foreignAuth.Add($p.Raw) }
+            }
+            foreach ($entry in $allUsers) {
+                $p = & $splitPrincipal ([string]$entry)
+                if (& $isDomPrincipal $p) { [void]$domAuthSet.Add($p.Account) } else { [void]$foreignAuth.Add($p.Raw) }
+            }
+
+            $daMembers = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+            foreach ($gid in @("$domSid-512", "$domSid-519", "$domSid-518", 'S-1-5-32-544')) {
+                try { foreach ($m in (Get-ADGroupMember -Identity $gid -Recursive -ErrorAction SilentlyContinue)) { if ($m.objectClass -eq 'user') { [void]$daMembers.Add($m.SamAccountName) } } } catch {}
+            }
+            $liveAccts = @(Get-ADUser -Filter * -Properties Enabled, SID, ObjectClass | Where-Object {
+                $sidVal = if ($_.PSObject.Properties['SID'] -and $_.SID) { [string]$_.SID.Value } else { '' }
+                $ocVal  = if ($_.PSObject.Properties['ObjectClass']) { [string]$_.ObjectClass } else { '' }
+                $sidVal -notmatch '-(500|501|502|503|504)$' -and $_.SamAccountName -notlike '*$' -and $ocVal -notmatch 'ManagedServiceAccount' -and $_.SamAccountName -notmatch $readmeExemptRx
+            })
+            if ($adminsKnown -and $usersKnown) {
+                $unauth  = @($liveAccts | Where-Object { $_.Enabled -and -not $domAuthSet.Contains($_.SamAccountName) } | ForEach-Object { $_.SamAccountName })
+                $missing = @($domAuthSet | Where-Object { $n = $_; -not @($liveAccts | Where-Object { $_.SamAccountName -ieq $n -and $_.Enabled }).Count })
+                $renames = @(& $GetRenameHints $unauth $missing)
+                $renNote = if ($renames.Count) { " [Possible rename - verify manually: $($renames -join '; ')]" } else { '' }
                 & $CheckFn 'README AD unauthorized enabled users' ($unauth.Count -eq 0) ($(if ($unauth.Count) { "Report-only: $($unauth -join ', ')$renNote" } else { 'None' }))
-                & $CheckFn 'README AD unexpected privileged accounts' ($badAdmins.Count -eq 0) ($(if ($badAdmins.Count) { "Report-only: $($badAdmins -join ', ')" } else { 'None' }))
                 & $CheckFn 'README AD missing/disabled authorized' ($missing.Count -eq 0) ($(if ($missing.Count) { "Review: $($missing -join ', ')$renNote" } else { 'All enabled' })) $true
             } else {
-                $admGroup = Get-LocalGroup -SID 'S-1-5-32-544' -ErrorAction Stop
-                $admSet   = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-                try { foreach ($m in (Get-LocalGroupMember -Group $admGroup -ErrorAction Stop)) { [void]$admSet.Add(($m.Name -split '\\')[-1]) } } catch {}
-                $liveLocal = @(Get-LocalUser -ErrorAction Stop | Where-Object { $_.SID.Value -notmatch '-(500|501|502|503|504)$' -and $_.Name -notlike '*$' -and $_.Name -notmatch $readmeExemptRx })
-                $unauth    = @($liveLocal | Where-Object { $_.Enabled -and -not $authSet.Contains($_.Name) } | ForEach-Object { $_.Name })
-                $badAdmins = @($liveLocal | Where-Object { $_.Enabled -and $admSet.Contains($_.Name) -and -not $adminSet.Contains($_.Name) } | ForEach-Object { $_.Name })
-                $missing   = @($allAuth | Where-Object { $n = $_; -not @($liveLocal | Where-Object { $_.Name -ieq $n -and $_.Enabled }).Count })
-                $renames   = @(& $GetRenameHints $unauth $missing)
-                $renNote   = if ($renames.Count) { " [Possible rename - verify manually: $($renames -join '; ')]" } else { '' }
-                & $CheckFn 'README local unauthorized enabled users' ($unauth.Count -eq 0) ($(if ($unauth.Count) { "Report-only: $($unauth -join ', ')$renNote" } else { 'None' }))
-                & $CheckFn 'README local unexpected administrators' ($badAdmins.Count -eq 0) ($(if ($badAdmins.Count) { "Report-only: $($badAdmins -join ', ')" } else { 'None' }))
-                & $CheckFn 'README local missing/disabled authorized' ($missing.Count -eq 0) ($(if ($missing.Count) { "Review: $($missing -join ', ')$renNote" } else { 'All enabled' })) $true
+                & $CheckFn 'README AD unauthorized enabled users' $false 'Skipped (Authorized Users/Admins list incomplete or unknown)' $true
             }
-        } catch {
-            & $CheckFn 'README live account comparison' $false "Report-only check unavailable: $($_.Exception.Message)" $true
+            if ($adminsKnown) {
+                $badAdmins = @($daMembers | Where-Object { $_ -ne 'Administrator' -and $_ -notmatch $readmeExemptRx -and -not $domAdminSet.Contains($_) })
+                & $CheckFn 'README AD unexpected privileged accounts' ($badAdmins.Count -eq 0) ($(if ($badAdmins.Count) { "Report-only: $($badAdmins -join ', ')" } else { 'None' }))
+            } else {
+                & $CheckFn 'README AD unexpected privileged accounts' $false 'Skipped (Authorized Admins list incomplete or unknown)' $true
+            }
+            if ($foreignAuth.Count -gt 0) {
+                & $CheckFn 'README foreign-domain accounts' $false "Not matched against local AD domain: $($foreignAuth -join ', ')" $true
+            }
+        } else {
+            $admGroup = Get-LocalGroup -SID 'S-1-5-32-544' -ErrorAction Stop
+            $admMembers = New-Object System.Collections.Generic.List[string]
+            try { foreach ($m in (Get-LocalGroupMember -Group $admGroup -ErrorAction Stop)) { if ($m.PSObject.Properties['Name'] -and $m.Name) { [void]$admMembers.Add([string]$m.Name) } } } catch {}
+            $isLocalPrincipal = {
+                param($p)
+                return ($p.Kind -eq 'Unqualified') -or
+                       ($p.Kind -eq 'DomainSlash' -and ($p.Qualifier -eq '.' -or ($compName -and $p.Qualifier -ieq $compName)))
+            }
+            $localAuthSet  = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+            $localAdminSet = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+            $qualAdminSet  = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+            $domainEntries = New-Object System.Collections.Generic.List[string]
+            foreach ($entry in $allAdmins) {
+                $p = & $splitPrincipal ([string]$entry)
+                if (& $isLocalPrincipal $p) {
+                    [void]$localAuthSet.Add($p.Account)
+                    [void]$localAdminSet.Add($p.Account)
+                } else {
+                    [void]$qualAdminSet.Add($p.Raw)
+                    [void]$domainEntries.Add($p.Raw)
+                }
+            }
+            foreach ($entry in $allUsers) {
+                $p = & $splitPrincipal ([string]$entry)
+                if (& $isLocalPrincipal $p) {
+                    [void]$localAuthSet.Add($p.Account)
+                } else {
+                    [void]$domainEntries.Add($p.Raw)
+                }
+            }
+            $liveLocal = @(Get-LocalUser -ErrorAction Stop | Where-Object {
+                $sidVal = if ($_.PSObject.Properties['SID'] -and $_.SID) { [string]$_.SID.Value } else { '' }
+                $sidVal -notmatch '-(500|501|502|503|504)$' -and $_.Name -notlike '*$' -and $_.Name -notmatch $readmeExemptRx
+            })
+            if ($adminsKnown -and $usersKnown) {
+                $unauth  = @($liveLocal | Where-Object { $_.Enabled -and -not $localAuthSet.Contains($_.Name) } | ForEach-Object { $_.Name })
+                $missing = @($localAuthSet | Where-Object { $n = $_; -not @($liveLocal | Where-Object { $_.Name -ieq $n -and $_.Enabled }).Count })
+                $renames = @(& $GetRenameHints $unauth $missing)
+                $renNote = if ($renames.Count) { " [Possible rename - verify manually: $($renames -join '; ')]" } else { '' }
+                & $CheckFn 'README local unauthorized enabled users' ($unauth.Count -eq 0) ($(if ($unauth.Count) { "Report-only: $($unauth -join ', ')$renNote" } else { 'None' }))
+                & $CheckFn 'README local missing/disabled authorized' ($missing.Count -eq 0) ($(if ($missing.Count) { "Review: $($missing -join ', ')$renNote" } else { 'All enabled' })) $true
+            } else {
+                & $CheckFn 'README local unauthorized enabled users' $false 'Skipped (Authorized Users/Admins list incomplete or unknown)' $true
+            }
+            if ($adminsKnown) {
+                $badAdmins = New-Object System.Collections.Generic.List[string]
+                foreach ($memRaw in $admMembers) {
+                    $mp = & $splitPrincipal $memRaw
+                    if ($mp.Account -ieq 'Administrator' -or $mp.Account -match $readmeExemptRx) { continue }
+                    if (& $isLocalPrincipal $mp) {
+                        $isLiveEnabled = @($liveLocal | Where-Object { $_.Name -ieq $mp.Account -and $_.Enabled }).Count -gt 0
+                        if ($isLiveEnabled -and -not $localAdminSet.Contains($mp.Account)) { [void]$badAdmins.Add($memRaw) }
+                    } else {
+                        if (-not $qualAdminSet.Contains($mp.Raw)) { [void]$badAdmins.Add($memRaw) }
+                    }
+                }
+                & $CheckFn 'README local unexpected administrators' ($badAdmins.Count -eq 0) ($(if ($badAdmins.Count) { "Report-only: $($badAdmins -join ', ')" } else { 'None' }))
+            } else {
+                & $CheckFn 'README local unexpected administrators' $false 'Skipped (Authorized Admins list incomplete or unknown)' $true
+            }
+            if ($domainEntries.Count -gt 0) {
+                & $CheckFn 'README domain-qualified accounts' $false "Preserved without conflating with local accounts: $($domainEntries -join ', ')" $true
+            }
         }
+    } catch {
+        & $CheckFn 'README live account comparison' $false "Report-only check unavailable: $($_.Exception.Message)" $true
     }
 }
 
 $script:ReadmeState = Read-CyberPatriotReadme -ExplicitPath $ReadmePath -Skip ([bool]$NoReadme)
 if ($ParseReadmeOnly) {
     if ($ReadmeJson) {
-        $script:ReadmeState | ConvertTo-Json -Depth 5
+        $jsonOut = $script:ReadmeState | ConvertTo-Json -Depth 5
+        [regex]::Replace($jsonOut, '[\u0080-\uFFFF]', { param($m) '\u' + ([int][char]$m.Value[0]).ToString('x4') })
     } else {
         $script:ReadmeState
     }
@@ -2045,9 +2375,12 @@ foreach ($entry in $fwGroups) {
     if (-not (Test-CriticalService $entry.Keys)) { continue }
     $grp   = $entry.Group
     $rules = @(Get-NetFirewallRule -DisplayGroup $grp -Direction Inbound -ErrorAction SilentlyContinue)
+    if ($grp -eq 'FTP Server' -and -not $rules.Count) {
+        $rules = @(Get-NetFirewallRule -Direction Inbound -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(?i)FTPSVC' -or $_.DisplayName -match '^(?i)FTP Server' })
+    }
     if ($rules.Count -and -not @($rules | Where-Object { "$($_.Enabled)" -eq 'True' }).Count) {
         Invoke-StepAction "pre-enable inbound firewall rules for critical service '$grp'" {
-            Enable-NetFirewallRule -DisplayGroup $grp -ErrorAction Stop
+            $rules | Enable-NetFirewallRule -ErrorAction Stop
         }
     }
 }
@@ -2275,6 +2608,11 @@ if ($isDC) {
         if (Get-Service -Name $n -ErrorAction SilentlyContinue) { $mustRun[$n] = 'Automatic' }
     }
 }
+if ($script:ReadmeState -and $script:ReadmeState.Status -in 'README_OK', 'README_PARTIAL') {
+    foreach ($n in @($script:ReadmeState.ServiceNames)) {
+        if ($n -and (Get-Service -Name $n -ErrorAction SilentlyContinue)) { $mustRun[$n] = 'Automatic' }
+    }
+}
 foreach ($n in @($mustRun.Keys)) {
     $s = Get-Service -Name $n -ErrorAction SilentlyContinue
     if ($s -and ($s.StartType -eq 'Disabled' -or $s.Status -ne 'Running')) {
@@ -2299,8 +2637,12 @@ if (-not $KeepServices) {
         }
     }
     foreach ($n in @($offList.Keys)) {
-        if ($script:ReadmeState -and @($script:ReadmeState.ServiceNames | Where-Object { $_ -ieq $n }).Count -gt 0) {
-            Say "  Preserving README-critical service $n" 'DarkGray'
+        $protectedByReadme = $script:ReadmeState -and (
+            @($script:ReadmeState.ServiceNames | Where-Object { $_ -ieq $n }).Count -gt 0 -or
+            ($script:ReadmeState.PSObject.Properties['ConflictedServices'] -and @($script:ReadmeState.ConflictedServices | Where-Object { $_ -ieq $n }).Count -gt 0)
+        )
+        if ($protectedByReadme) {
+            Say "  Preserving README-referenced service $n" 'DarkGray'
             continue
         }
         $s = Get-Service -Name $n -ErrorAction SilentlyContinue

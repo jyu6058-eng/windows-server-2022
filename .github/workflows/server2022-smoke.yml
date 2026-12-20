@@ -125,6 +125,73 @@ jobs:
             $ErrorActionPreference = $oldEap
             if ($cfExit -ne 1) { throw "Conflicting flags did not exit 1 (got $cfExit)" }
 
+            # Four parser hardening regression tests (credentials in service line, incomplete allowlist, prose/negation/conflict, qualified Unicode)
+            $credSvc = Join-Path $tmp 'cred-svc.txt'
+            @'
+          [admins]
+          lantern.lead
+          [users]
+          orbit.viewer
+          Critical Services:
+          Synthetic transport password: CANARY_COBALT_SYNTHETIC
+          '@ | Set-Content -LiteralPath $credSvc -Encoding UTF8
+            $rawCred = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ps1 -ParseReadmeOnly -ReadmeJson -ReadmePath $credSvc) -join "`n"
+            if ($rawCred -match 'CANARY_COBALT_SYNTHETIC|(?i)password\s*:') { throw "Inline service credential leaked: $rawCred" }
+            $jCred = $rawCred | ConvertFrom-Json
+            if ($jCred.Status -ne 'README_PARTIAL' -or $jCred.PasswordLinesRedacted -lt 1) { throw "Inline service credential status failed: $rawCred" }
+
+            $incTxt = Join-Path $tmp 'incomplete.txt'
+            @'
+          [admins]
+          lantern.lead
+          '@ | Set-Content -LiteralPath $incTxt -Encoding UTF8
+            $jInc = ((& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ps1 -ParseReadmeOnly -ReadmeJson -ReadmePath $incTxt) -join "`n") | ConvertFrom-Json
+            if ($jInc.Status -ne 'README_PARTIAL' -or -not $jInc.AdminsKnown -or $jInc.UsersKnown) { throw "Incomplete allowlist flags failed: $($jInc | ConvertTo-Json -Compress)" }
+
+            $proseHtml = Join-Path $tmp 'prose.html'
+            @'
+          <html><body>
+          <p>The observatory must keep FTP running for its telescope feeds.</p>
+          <pre><b>Authorized Administrators:</b>
+          lantern.ops (you)
+          <b>Authorized Users:</b>
+          orbit.reader
+          </pre>
+          <h3>Critical Services</h3>
+          <ul><li>OpenSSH</li><li>DNS is not required</li></ul>
+          </body></html>
+          '@ | Set-Content -LiteralPath $proseHtml -Encoding UTF8
+            $jProse = ((& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ps1 -ParseReadmeOnly -ReadmeJson -ReadmePath $proseHtml) -join "`n") | ConvertFrom-Json
+            if ($jProse.Status -ne 'README_OK' -or ($jProse.ServiceNames -notcontains 'FTPSVC') -or ($jProse.ServiceNames -notcontains 'sshd') -or ($jProse.ServiceNames -contains 'DNS') -or ($jProse.FirewallKeywords -notcontains 'ftp')) {
+              throw "Prose/negation check failed: $($jProse | ConvertTo-Json -Compress)"
+            }
+
+            $confHtml = Join-Path $tmp 'conflict.html'
+            @'
+          <html><body>
+          <p>The observatory must keep FTP running.</p>
+          <pre><b>Authorized Administrators:</b>
+          lantern.ops
+          <b>Authorized Users:</b>
+          orbit.reader
+          </pre>
+          <h3>Critical Services</h3>
+          <ul><li>FTP is not required</li></ul>
+          </body></html>
+          '@ | Set-Content -LiteralPath $confHtml -Encoding UTF8
+            $jConf = ((& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ps1 -ParseReadmeOnly -ReadmeJson -ReadmePath $confHtml) -join "`n") | ConvertFrom-Json
+            if ($jConf.Status -ne 'README_CONFLICT' -or ($jConf.ServiceNames -contains 'FTPSVC') -or ($jConf.ConflictedServices -notcontains 'FTPSVC')) {
+              throw "Service conflict check failed: $($jConf | ConvertTo-Json -Compress)"
+            }
+
+            $qualTxt = Join-Path $tmp 'qualified.txt'
+            [IO.File]::WriteAllText($qualTxt, "[admins]`r`nNEBULA\lantern.lead`r`n[users]`r`nlantern.lead`r`nNEBULA\" + [char]0x00E9 + "toile.reader`r`nCritical Services:`r`nDNS`r`n", (New-Object System.Text.UTF8Encoding($false)))
+            $jQual = ((& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ps1 -ParseReadmeOnly -ReadmeJson -ReadmePath $qualTxt) -join "`n") | ConvertFrom-Json
+            $expUni = 'NEBULA\' + [char]0x00E9 + 'toile.reader'
+            if ($jQual.Status -ne 'README_OK' -or ($jQual.AuthorizedAdmins -join ',') -cne 'NEBULA\lantern.lead' -or ($jQual.AuthorizedUsers -notcontains 'lantern.lead') -or ($jQual.AuthorizedUsers -notcontains $expUni)) {
+              throw "Qualified Unicode check failed: $($jQual | ConvertTo-Json -Compress)"
+            }
+
             Write-Host 'README_FIXTURES=PASS'
             exit 0
           } finally {
