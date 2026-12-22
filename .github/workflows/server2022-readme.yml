@@ -1,0 +1,27 @@
+name: Server 2022 README contract
+on:
+  push:
+    paths:
+      - 'Invoke-WindowsServer2022.ps1'
+      - 'tests/readme/**'
+      - '.github/workflows/server2022-readme.yml'
+  pull_request:
+    paths:
+      - 'Invoke-WindowsServer2022.ps1'
+      - 'tests/readme/**'
+      - '.github/workflows/server2022-readme.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  readme:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Inspect synthetic scenarios with Windows PowerShell 5.1
+        shell: cmd
+        run: powershell.exe -NoLogo -NoProfile -NonInteractive -File tests\readme\Test-Readme.ps1

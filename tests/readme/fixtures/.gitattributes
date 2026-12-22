@@ -1,0 +1,4 @@
+*.txt text eol=crlf
+*.html text eol=crlf
+*.url text eol=crlf
+*.in text eol=crlf
